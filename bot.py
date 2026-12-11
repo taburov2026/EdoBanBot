@@ -32,7 +32,7 @@ async def delete_later(chat_id: int, message_ids: list[int], delay: int = CLEANU
         try:
             await bot.delete_message(chat_id=chat_id, message_id=msg_id)
         except TelegramBadRequest:
-            pass  # Сообщение уже удалено вручную или нет прав
+            pass
 
 
 def get_vote_keyboard(ban_count: int, mercy_count: int) -> InlineKeyboardMarkup:
@@ -54,7 +54,6 @@ def get_vote_keyboard(ban_count: int, mercy_count: int) -> InlineKeyboardMarkup:
 async def start_ban_vote(message: types.Message):
     reply = message.reply_to_message
 
-    # Если reply нет или это системное сообщение создания темы
     if not reply or getattr(reply, "forum_topic_created", None):
         warn = await message.reply(
             "⚠️ Чтобы начать голосование, отправь <code>/ban</code> <b>ответом</b> на сообщение пользователя.",
@@ -81,7 +80,6 @@ async def start_ban_vote(message: types.Message):
         asyncio.create_task(delete_later(message.chat.id, [message.message_id, warn.message_id]))
         return
 
-    # Проверяем, не идёт ли уже голосование против этого пользователя в этом чате
     for (c_id, _), v_data in active_votes.items():
         if c_id == message.chat.id and v_data["target_id"] == target_user.id:
             warn = await message.reply("⏳ Голосование по этому пользователю уже идёт.")
@@ -121,8 +119,8 @@ async def start_ban_vote(message: types.Message):
     active_votes[vote_key] = {
         "target_id": target_user.id,
         "target_name": target_name,
-        "target_msg_id": reply.message_id,       # ID сообщения нарушителя
-        "command_msg_id": message.message_id,    # ID команды /ban
+        "target_msg_id": reply.message_id,
+        "command_msg_id": message.message_id,
         "ban": ban_voters,
         "mercy": mercy_voters
     }
@@ -170,12 +168,13 @@ async def handle_vote(callback: types.CallbackQuery):
     if ban_count >= VOTES_REQUIRED:
         del active_votes[vote_key]
         try:
-            # 1. Баним пользователя
+            # 1. Баним пользователя и удаляем все его недавние сообщения (revoke_messages=True)
             await bot.ban_chat_member(
                 chat_id=chat_id,
-                user_id=vote_data["target_id"]
+                user_id=vote_data["target_id"],
+                revoke_messages=True
             )
-            # 2. Сразу удаляем сообщение нарушителя и команду /ban
+            # 2. Дополнительно удаляем целевое сообщение (если оно старше 48 часов) и команду /ban
             for msg_id in (vote_data["target_msg_id"], vote_data["command_msg_id"]):
                 try:
                     await bot.delete_message(chat_id=chat_id, message_id=msg_id)
@@ -185,7 +184,7 @@ async def handle_vote(callback: types.CallbackQuery):
             # 3. Выводим итог и планируем удаление окна бота через 1 минуту
             await callback.message.edit_text(
                 f"🔨 <b>Приговор приведён в исполнение!</b>\n\n"
-                f"Пользователь {target_name} заблокирован, сообщение удалено "
+                f"Пользователь {target_name} заблокирован, его сообщения удалены "
                 f"({ban_count} голосов против {mercy_count}).\n"
                 f"<i>Это сообщение исчезнет через 1 минуту.</i>",
                 parse_mode="HTML"
@@ -209,11 +208,9 @@ async def handle_vote(callback: types.CallbackQuery):
             f"{target_name} остаётся в чате ({mercy_count} голосов за помилование).",
             parse_mode="HTML"
         )
-        # Через 1 минуту удаляем и голосование, и команду /ban (сообщение пользователя не трогаем)
         asyncio.create_task(delete_later(chat_id, [poll_msg_id, vote_data["command_msg_id"]]))
         return
 
-    # Обновляем счётчики на кнопках
     try:
         await callback.message.edit_reply_markup(
             reply_markup=get_vote_keyboard(ban_count, mercy_count)
@@ -244,7 +241,6 @@ async def vote_timeout_task(vote_key: tuple, poll_msg: types.Message):
             )
         except TelegramBadRequest:
             pass
-        # Через 1 минуту убираем сообщение голосования и команду /ban
         asyncio.create_task(
             delete_later(poll_msg.chat.id, [poll_msg.message_id, vote_data["command_msg_id"]])
         )
