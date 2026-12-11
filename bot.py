@@ -8,7 +8,6 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.exceptions import TelegramBadRequest
 
 # --- НАСТРОЙКИ ---
-# Токен будет браться из переменных окружения Bothost (ключ BOT_TOKEN)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 VOTES_REQUIRED = 5  # Сколько голосов нужно для бана или помилования
 VOTE_TIMEOUT = 300  # Время жизни голосования в секундах (300 сек = 5 минут)
@@ -20,8 +19,6 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Хранилище активных голосований в памяти:
-# ключ: (chat_id, message_id_голосования)
 active_votes: Dict[tuple, dict] = {}
 
 
@@ -42,15 +39,23 @@ def get_vote_keyboard(ban_count: int, mercy_count: int) -> InlineKeyboardMarkup:
 
 @dp.message(Command("ban"), F.chat.type.in_({"group", "supergroup"}))
 async def start_ban_vote(message: types.Message):
-    # Проверяем, что команда отправлена ответом (reply) на сообщение нарушителя
-    if not message.reply_to_message:
-        await message.reply("⚠️ Чтобы начать голосование, отправь `/ban` **ответом** на сообщение пользователя.")
+    reply = message.reply_to_message
+
+    # Если reply нет или это системное сообщение создания темы (forum_topic_created)
+    if not reply or getattr(reply, "forum_topic_created", None):
+        await message.reply(
+            "⚠️ Чтобы начать голосование, отправь <code>/ban</code> <b>ответом</b> на сообщение пользователя.",
+            parse_mode="HTML"
+        )
         return
 
-    target_user = message.reply_to_message.from_user
+    target_user = reply.from_user
+    if not target_user:
+        await message.reply("⚠️ Не удалось определить пользователя (возможно, сообщение отправлено от имени канала).")
+        return
+
     initiator = message.from_user
 
-    # Защита от бана самого бота или самого себя
     if target_user.id == bot.id:
         await message.reply("🤖 Я не могу забанить сам себя.")
         return
@@ -58,7 +63,6 @@ async def start_ban_vote(message: types.Message):
         await message.reply("🤔 Нельзя запустить голосование против самого себя.")
         return
 
-    # Проверяем, не является ли цель администратором чата
     try:
         member = await bot.get_chat_member(message.chat.id, target_user.id)
         if member.status in ("administrator", "creator"):
@@ -78,7 +82,6 @@ async def start_ban_vote(message: types.Message):
         f"⏳ Время на голосование: {VOTE_TIMEOUT // 60} мин."
     )
 
-    # Инициатор автоматически отдаёт первый голос "За бан"
     ban_voters: Set[int] = {initiator.id}
     mercy_voters: Set[int] = set()
 
@@ -96,7 +99,6 @@ async def start_ban_vote(message: types.Message):
         "mercy": mercy_voters
     }
 
-    # Запускаем фоновый таймер отмены голосования
     asyncio.create_task(vote_timeout_task(vote_key, poll_msg))
 
 
@@ -111,12 +113,10 @@ async def handle_vote(callback: types.CallbackQuery):
 
     voter_id = callback.from_user.id
 
-    # Обвиняемый не может голосовать сам за себя
     if voter_id == vote_data["target_id"]:
         await callback.answer("🚫 Вы не можете голосовать в собственном суде!", show_alert=True)
         return
 
-    # Учитываем голос (с возможностью переголосовать)
     if callback.data == "vote_ban":
         if voter_id in vote_data["ban"]:
             await callback.answer("Вы уже проголосовали за бан.")
@@ -136,7 +136,6 @@ async def handle_vote(callback: types.CallbackQuery):
     mercy_count = len(vote_data["mercy"])
     target_name = vote_data["target_name"]
 
-    # Проверка условия БАНА
     if ban_count >= VOTES_REQUIRED:
         del active_votes[vote_key]
         try:
@@ -158,7 +157,6 @@ async def handle_vote(callback: types.CallbackQuery):
             )
         return
 
-    # Проверка условия ПОМИЛОВАНИЯ
     if mercy_count >= VOTES_REQUIRED:
         del active_votes[vote_key]
         await callback.message.edit_text(
@@ -168,7 +166,6 @@ async def handle_vote(callback: types.CallbackQuery):
         )
         return
 
-    # Обновляем счётчики на кнопках
     try:
         await callback.message.edit_reply_markup(
             reply_markup=get_vote_keyboard(ban_count, mercy_count)
